@@ -7,3 +7,4 @@
 [2m2026-09-07T06:12:03.927320Z[0m [31mERROR[0m [2mglazewm[0m[2m:[0m Platform error: Another instance of the application is already running.
 [2m2026-10-12T09:35:44.197464Z[0m [31mERROR[0m [2mglazewm[0m[2m:[0m Failed to send response: channel closed
 [2m2026-10-21T14:00:22.206855Z[0m [31mERROR[0m [2mglazewm[0m[2m:[0m No common ancestor between containers.
+[2m2026-12-04T07:24:06.808485Z[0m [31mERROR[0m [2mglazewm[0m[2m:[0m Platform error: Another instance of the application is already running.

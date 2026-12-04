@@ -23,11 +23,13 @@
             glazewm: { type: "glazewm" },
             network: { type: "network" },
             cpu: { type: "cpu" },
-            date: { type: "date", formatting: "EEE d MMM t" },
+            date: { type: "date", formatting: "EEE d MMM HH:mm:ss" },
             battery: { type: "battery" },
             memory: { type: "memory" },
             weather: { type: "weather" },
             keyboard: { type: "keyboard" },
+            media: { type: "media" },
+            audio: { type: "audio" },
         });
 
         createRoot(document.getElementById("root")).render(<App />);
@@ -35,12 +37,27 @@
         function App() {
             const [output, setOutput] = useState(providers.outputMap);
             const [dexcomData, setDexcomData] = useState(null);
+            const DEXCOM_STORAGE_KEY = "zebar_dexcom_history_3h";
+            const [dexcomHistory, setDexcomHistory] = useState(() => {
+                try {
+                    const saved = localStorage.getItem(DEXCOM_STORAGE_KEY);
+                    if (saved) {
+                        const now = Date.now();
+                        return JSON.parse(saved).filter(item => now - item.timestamp <= 3 * 60 * 60 * 1000);
+                    }
+                } catch (e) {}
+                return [];
+            });
+            const [showDexcomPopup, setShowDexcomPopup] = useState(false);
+            const [fullClock, setFullClock] = useState(false);
+            const [hoveredPoint, setHoveredPoint] = useState(null);
 
             useEffect(() => {
                 providers.onOutput(() => setOutput(providers.outputMap));
             }, []);
 
             useEffect(() => {
+                const THREE_HOURS_MS = 3 * 60 * 60 * 1000;
                 const fetchDexcom = async () => {
                     try {
                         const res = await zebar.shellExec(
@@ -49,7 +66,26 @@
                         );
                         
                         if (res.stdout) {
-                            setDexcomData(JSON.parse(res.stdout.trim()));
+                            const parsed = JSON.parse(res.stdout.trim());
+                            setDexcomData(parsed);
+
+                            if (!parsed.error && typeof parsed.value === "number") {
+                                const now = Date.now();
+                                setDexcomHistory(prev => {
+                                    const next = [
+                                        ...prev.filter(item => now - item.timestamp <= THREE_HOURS_MS),
+                                        {
+                                            value: parsed.value,
+                                            trend_arrow: parsed.trend_arrow || "",
+                                            timestamp: now
+                                        }
+                                    ];
+                                    try {
+                                        localStorage.setItem(DEXCOM_STORAGE_KEY, JSON.stringify(next));
+                                    } catch (e) {}
+                                    return next;
+                                });
+                            }
                         }
                     } catch (err) {
                         console.error("Errore Dexcom Shell Exec:", err);
@@ -115,93 +151,278 @@
                 if (!dexcomData) return null;
 
                 if (dexcomData.error) {
-                    return <div className="chip"><span>Err: {dexcomData.error}</span></div>;
+                    return <div className="pill"><span>Err: {dexcomData.error}</span></div>;
                 }
 
+                const now = Date.now();
+                const threeHoursAgo = now - 3 * 60 * 60 * 1000;
+                const points = dexcomHistory.filter(p => p.timestamp >= threeHoursAgo);
+
+                const sparkW = 110;
+                const sparkH = 22;
+                const padX = 4;
+                const padY = 3;
+                const values = points.map(p => p.value);
+                const minVal = values.length ? Math.min(60, ...values) : 60;
+                const maxVal = values.length ? Math.max(200, ...values) : 200;
+                const valRange = Math.max(1, maxVal - minVal);
+
+                const getX = (ts) => padX + ((ts - threeHoursAgo) / (3 * 60 * 60 * 1000)) * (sparkW - padX * 2);
+                const getY = (val) => padY + (sparkH - padY * 2) - ((val - minVal) / valRange) * (sparkH - padY * 2);
+
+                const formatTime = (ts) => new Date(ts).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+                const polyPoints = points.map(p => `${getX(p.timestamp).toFixed(1)},${getY(p.value).toFixed(1)}`).join(' ');
+
                 return (
-                    <div className="chip" style={{ display: 'flex', alignItems: 'center', gap: '4px', margin: '0 20px 0 0' }}>
-                        <i className="nf nf-md-water" style={{ color: '#e056fd' }}></i>
+                    <div
+                        className="pill dexcom-chip"
+                        
+                    >
+                        <i className="nf nf-md-water" style={{ color: '#e056fd', marginRight: 0 }}></i>
                         <span>{dexcomData.value} mg/dL {dexcomData.trend_arrow}</span>
+
+                        {true && (
+                            <div
+                                style={{
+                                    display: 'flex',
+                                    alignItems: 'center',
+                                    gap: '4px',
+                                    marginLeft: '4px',
+                                    paddingLeft: '8px',
+                                    borderLeft: '1px solid rgba(255,255,255,0.18)'
+                                }}
+                            >
+                                {points.length < 2 ? (
+                                    <span style={{ fontSize: '10px', color: 'rgba(255,255,255,0.55)' }}>
+                                        {points.length === 1 ? '1 rilevazione (3h)' : 'In attesa...'}
+                                    </span>
+                                ) : (
+                                    <svg
+                                        width={sparkW}
+                                        height={sparkH}
+                                        style={{ display: 'block', overflow: 'visible', cursor: 'crosshair' }}
+                                        onMouseMove={(e) => {
+                                            const rect = e.currentTarget.getBoundingClientRect();
+                                            const mouseX = e.clientX - rect.left;
+                                            let closest = null;
+                                            let minDist = Infinity;
+                                            for (const pt of points) {
+                                                const dist = Math.abs(getX(pt.timestamp) - mouseX);
+                                                if (dist < minDist) {
+                                                    minDist = dist;
+                                                    closest = pt;
+                                                }
+                                            }
+                                            if (closest) setHoveredPoint(closest);
+                                        }}
+                                        onMouseLeave={() => setHoveredPoint(null)}
+                                    >
+                                        <polyline
+                                            fill="none"
+                                            stroke="#e056fd"
+                                            strokeWidth="1.6"
+                                            strokeLinejoin="round"
+                                            strokeLinecap="round"
+                                            points={polyPoints}
+                                        />
+                                        {points.map((p, idx) => {
+                                            const isHovered = hoveredPoint && hoveredPoint.timestamp === p.timestamp;
+                                            return (
+                                                <g
+                                                    key={idx}
+                                                    onMouseEnter={() => setHoveredPoint(p)}
+                                                    onMouseLeave={() => setHoveredPoint(null)}
+                                                    style={{ cursor: 'pointer' }}
+                                                >
+                                                    <circle
+                                                        cx={getX(p.timestamp)}
+                                                        cy={getY(p.value)}
+                                                        r={6}
+                                                        fill="transparent"
+                                                    />
+                                                    <circle
+                                                        cx={getX(p.timestamp)}
+                                                        cy={getY(p.value)}
+                                                        r={isHovered ? 3.5 : (idx === points.length - 1 ? 2.5 : 1.5)}
+                                                        fill={isHovered || idx === points.length - 1 ? "#ffffff" : "#e056fd"}
+                                                        stroke="#e056fd"
+                                                        strokeWidth={isHovered ? "1.5" : "0"}
+                                                    />
+                                                </g>
+                                            );
+                                        })}
+                                    </svg>
+                                )}
+                                {hoveredPoint && (
+                                    <span className="dexcom-tooltip">
+                                        {hoveredPoint.value} mg/dL · {formatTime(hoveredPoint.timestamp)}
+                                    </span>
+                                )}
+                            </div>
+                        )}
                     </div>
                 );
             }
 
+            function getAudioIcon(audioOutput) {
+                const dev = audioOutput?.defaultPlaybackDevice;
+                if (!dev) return null;
+                if (dev.isMuted || dev.volume === 0) return <i className="nf nf-md-volume_off"></i>;
+                if (dev.volume < 40) return <i className="nf nf-md-volume_low"></i>;
+                if (dev.volume < 75) return <i className="nf nf-md-volume_medium"></i>;
+                return <i className="nf nf-md-volume_high"></i>;
+            }
+
+            function handleAudioWheel(e) {
+                const dev = output.audio?.defaultPlaybackDevice;
+                if (!dev || !output.audio?.setVolume) return;
+                const delta = e.deltaY < 0 ? 5 : -5;
+                const nextVol = Math.max(0, Math.min(100, Math.round(dev.volume + delta)));
+                output.audio.setVolume(nextVol);
+            }
+
+            const focusedWin = output.glazewm?.focusedContainer;
+            const activeTitle = focusedWin?.title || focusedWin?.processName || "";
+            const mediaSession = output.media?.currentSession;
+            const audioDev = output.audio?.defaultPlaybackDevice;
+
+            const clockText = output.date?.formatted || "";
+
             return (
                 <div className="app">
                     <div className="left">
-                        <i className="logo nf nf-fa-desktop"></i>
-                        {output.glazewm && (
-                            <div className="workspaces">
-                                {output.glazewm.currentWorkspaces.map(workspace => (
-                                    <button
-                                        className={`workspace ${workspace.hasFocus ? 'focused' : ''} ${workspace.isDisplayed ? 'displayed' : ''}`}
-                                        onClick={() => output.glazewm.runCommand(`focus --workspace ${workspace.name}`)}
-                                        key={workspace.name}
-                                    >
-                                        {workspace.displayName ?? workspace.name}
-                                    </button>
-                                ))}
+                        <div className="pill">
+                            <i className="logo nf nf-fa-desktop" style={{ marginRight: "4px" }}></i>
+                            {output.glazewm && (
+                                <div className="workspaces">
+                                    {output.glazewm.currentWorkspaces.map(workspace => (
+                                        <button
+                                            className={`workspace ${workspace.hasFocus ? 'focused' : ''} ${workspace.isDisplayed ? 'displayed' : ''}`}
+                                            onClick={() => output.glazewm.runCommand(`focus --workspace ${workspace.name}`)}
+                                            key={workspace.name}
+                                        >
+                                            {workspace.displayName ?? workspace.name}
+                                        </button>
+                                    ))}
+                                </div>
+                            )}
+                        </div>
+
+                        {activeTitle && (
+                            <div className="pill active-window" title={activeTitle}>
+                                {activeTitle}
                             </div>
                         )}
+
+                        {output.network && (() => {
+                            const ifaces = output.network.interfaces || [];
+                            const lanIps = ifaces
+                                .filter(i => i.type === "ethernet" && (i.friendlyName || i.name || "").toLowerCase().includes("ethernet 2"))
+                                .flatMap(i => i.ipv4Addresses || [])
+                                .filter(ip => ip && !ip.startsWith("127.") && !ip.startsWith("169.254."));
+                            const wifiSsid = output.network.defaultGateway?.ssid;
+                            const wifiIps = ifaces
+                                .filter(i => i.type === "wifi")
+                                .flatMap(i => i.ipv4Addresses || [])
+                                .filter(ip => ip && !ip.startsWith("127.") && !ip.startsWith("169.254."));
+
+                            if (!lanIps.length && !wifiSsid && !wifiIps.length) return null;
+
+                            return (
+                                <div className="pill net-pill">
+                                    {(wifiSsid || wifiIps.length > 0) && (
+                                        <div className="net-item" title={wifiIps.join(", ")}>
+                                            <i className="nf nf-md-wifi"></i>
+                                            <span>{wifiSsid || wifiIps[0]}</span>
+                                        </div>
+                                    )}
+                                    {lanIps.length > 0 && (
+                                        <div className="net-item" title={`LAN: ${lanIps.join(", ")}`}>
+                                            <i className="nf nf-md-ethernet_cable"></i>
+                                            <span>{lanIps.join(", ")}</span>
+                                        </div>
+                                    )}
+                                </div>
+                            );
+                        })()}
                     </div>
 
-                    <div className="center">{output.date?.formatted}</div>
+                    <div className="center">
+                        <div className="pill clock-pill" style={{ cursor: "default" }}>
+                            <i className="nf nf-md-clock_outline" style={{ color: '#e056fd' }}></i>
+                            <span>{clockText}</span>
+                        </div>
+                    </div>
 
                     <div className="right">
-                        {output.glazewm && (
-                            <>
-                                {output.glazewm.bindingModes.map(bindingMode => (
-                                    <button className="binding-mode" key={bindingMode.name}>
-                                        {bindingMode.displayName ?? bindingMode.name}
-                                    </button>
-                                ))}
-
-                                <button
-                                    className={`tiling-direction nf ${output.glazewm.tilingDirection === 'horizontal' ? 'nf-md-swap_horizontal' : 'nf-md-swap_vertical'}`}
-                                    onClick={() => output.glazewm.runCommand('toggle-tiling-direction')}
-                                ></button>
-                            </>
-                        )}
-
-                        {renderDexcom()}
-
-                        {output.network && (
-                            <div className="network">
-                                {getNetworkIcon(output.network)}
-                                {output.network.defaultGateway?.ssid}
-                            </div>
-                        )}
-
-                        {output.memory && (
-                            <div className="memory">
-                                <i className="nf nf-fae-chip"></i>
-                                {Math.round(output.memory.usage)}%
-                            </div>
-                        )}
-
-                        {output.cpu && (
-                            <div className="cpu">
-                                <i className="nf nf-oct-cpu"></i>
-                                <span className={output.cpu.usage > 85 ? "high-usage" : ""}>
-                                    {Math.round(output.cpu.usage)}%
+                        {mediaSession && (
+                            <div className="pill media-pill" title={`${mediaSession.artist ? mediaSession.artist + ' - ' : ''}${mediaSession.title}`}>
+                                <button className="media-btn" onClick={() => output.media.previous()} title="Precedente">
+                                    <i className="nf nf-md-skip_previous"></i>
+                                </button>
+                                <button className="media-btn" onClick={() => output.media.togglePlayPause()} title={mediaSession.isPlaying ? "Pausa" : "Riproduci"}>
+                                    <i className={`nf ${mediaSession.isPlaying ? 'nf-md-pause' : 'nf-md-play'}`}></i>
+                                </button>
+                                <button className="media-btn" onClick={() => output.media.next()} title="Successivo">
+                                    <i className="nf nf-md-skip_next"></i>
+                                </button>
+                                <span className="media-title" onClick={() => output.media.togglePlayPause()}>
+                                    {mediaSession.title}
                                 </span>
                             </div>
                         )}
 
-                        {output.battery && (
-                            <div className="battery">
-                                {output.battery.isCharging && (
-                                    <i className="nf nf-md-power_plug charging-icon"></i>
-                                )}
-                                {getBatteryIcon(output.battery)}
-                                {Math.round(output.battery.chargePercent)}%
+                        {renderDexcom()}
+
+                        {audioDev && (
+                            <div
+                                className="pill audio-pill"
+                                onClick={() => {
+                                    if (output.audio?.setMute) {
+                                        output.audio.setMute(!audioDev.isMuted);
+                                    } else if (output.audio?.setVolume) {
+                                        output.audio.setVolume(audioDev.isMuted || audioDev.volume === 0 ? 50 : 0);
+                                    }
+                                }}
+                                onWheel={handleAudioWheel}
+                            >
+                                {getAudioIcon(output.audio)}
+                                <span>{audioDev.isMuted ? "Mute" : `${Math.round(audioDev.volume)}%`}</span>
                             </div>
                         )}
 
+                        <div className="pill sys-pill">
+                            {output.memory && (
+                                <div className="sys-item">
+                                    <i className="nf nf-fae-chip"></i>
+                                    <span>{Math.round(output.memory.usage)}%</span>
+                                </div>
+                            )}
+
+                            {output.cpu && (
+                                <div className="sys-item">
+                                    <i className="nf nf-oct-cpu"></i>
+                                    <span className={output.cpu.usage > 85 ? "high-usage" : ""}>
+                                        {Math.round(output.cpu.usage)}%
+                                    </span>
+                                </div>
+                            )}
+
+                            {output.battery && (
+                                <div className="sys-item battery">
+                                    {output.battery.isCharging && (
+                                        <i className="nf nf-md-power_plug charging-icon"></i>
+                                    )}
+                                    {getBatteryIcon(output.battery)}
+                                    <span>{Math.round(output.battery.chargePercent)}%</span>
+                                </div>
+                            )}
+                        </div>
+
                         {output.weather && (
-                            <div className="weather">
+                            <div className="pill">
                                 {getWeatherIcon(output.weather)}
-                                {Math.round(output.weather.celsiusTemp)}°C
+                                <span>{Math.round(output.weather.celsiusTemp)}°C</span>
                             </div>
                         )}
                     </div>
